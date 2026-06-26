@@ -1,5 +1,5 @@
 {
-  "name": "Mecânica Pro",
+  "name": "AST7net",
   "description": "Sistema de gerenciamento de oficinas mecânicas para a emissão, controle e impressão de orçamentos de serviços em formato de cupom térmico de 80mm.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

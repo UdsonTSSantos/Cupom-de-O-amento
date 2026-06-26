@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Orcamento } from '../types';
 import { formatCurrency, formatDateToBR } from '../data';
 import { X, Printer, Share2, FileText, Send, Check } from 'lucide-react';
+import jsPDF from 'jspdf';
+import { toPng } from 'html-to-image';
 
 interface ReceiptViewProps {
   orcamento: Orcamento;
@@ -15,6 +17,7 @@ export default function ReceiptView({ orcamento, onClose, standalone = false }: 
   const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
   const [interactionStyle, setInteractionStyle] = useState<React.CSSProperties>({});
   const receiptRef = useRef<HTMLDivElement>(null);
+  const a4Ref = useRef<HTMLDivElement>(null);
 
   // Calcula o total geral e a quantidade total de itens (soma das quantidades)
   const totalGeral = orcamento.itens.reduce((acc, curr) => acc + (curr.qtd * curr.precoUnitario), 0);
@@ -60,14 +63,76 @@ export default function ReceiptView({ orcamento, onClose, standalone = false }: 
     window.print();
   };
 
-  // Simulação de geração de PDF com feedback
-  const handleGeneratePDF = () => {
+  // Geração de PDF real usando html-to-image e jsPDF
+  const handleGeneratePDF = async () => {
+    const element = printMode === 'thermal' ? receiptRef.current : a4Ref.current;
+    if (!element) return;
+
     setIsGeneratingPDF(true);
-    setTimeout(() => {
+
+    try {
+      // Usamos html-to-image que converte nativamente via SVG foreignObject,
+      // contornando a falha de parser do html2canvas com cores oklch do Tailwind v4.
+      const imgData = await toPng(element, {
+        backgroundColor: '#ffffff',
+        pixelRatio: 2, // Garante alta resolução
+        style: {
+          transform: 'scale(1)',
+        }
+      });
+
+      const imgWidth = element.offsetWidth;
+      const imgHeight = element.offsetHeight;
+      
+      if (printMode === 'thermal') {
+        const pdfWidth = 80; // largura de 80mm
+        const aspectRatio = imgHeight / imgWidth;
+        const pdfHeight = pdfWidth * aspectRatio;
+
+        const pdf = new jsPDF({
+          orientation: 'portrait',
+          unit: 'mm',
+          format: [pdfWidth, pdfHeight]
+        });
+
+        pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
+        pdf.save(`orcamento_cupom_${orcamento.id}.pdf`);
+      } else {
+        const pdfWidth = 210; // largura de A4
+        const pdfHeight = 297; // altura de A4
+        const aspectRatio = imgHeight / imgWidth;
+        const calculatedHeight = pdfWidth * aspectRatio;
+
+        const pdf = new jsPDF({
+          orientation: 'portrait',
+          unit: 'mm',
+          format: 'a4'
+        });
+
+        if (calculatedHeight <= pdfHeight) {
+          pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, calculatedHeight);
+        } else {
+          let heightLeft = calculatedHeight;
+          let position = 0;
+
+          pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, calculatedHeight);
+          heightLeft -= pdfHeight;
+
+          while (heightLeft >= 0) {
+            position = heightLeft - calculatedHeight;
+            pdf.addPage();
+            pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, calculatedHeight);
+            heightLeft -= pdfHeight;
+          }
+        }
+        
+        pdf.save(`orcamento_a4_${orcamento.id}.pdf`);
+      }
+    } catch (error) {
+      console.error('Erro ao gerar PDF:', error);
+    } finally {
       setIsGeneratingPDF(false);
-      // Salva ou abre a janela de impressão, que por si só permite salvar como PDF
-      window.print();
-    }, 1500);
+    }
   };
 
   // Simula o Compartilhamento de link
@@ -88,7 +153,73 @@ export default function ReceiptView({ orcamento, onClose, standalone = false }: 
 
   // Link do WhatsApp com mensagem pronta
   const getWhatsAppLink = () => {
-    const textMsg = `Olá, *${orcamento.clienteNome}*! Segue o link com a via digital do orçamento *#${orcamento.id}* emitido para o seu veículo pela oficina *${orcamento.oficina.nome}*.\n\n*Total Geral:* ${formatCurrency(totalGeral)}\n\nConsulte o cupom completo clicando aqui:\n${getShareableUrl()}`;
+    let textMsg = '';
+    
+    if (printMode === 'thermal') {
+      textMsg = `*${orcamento.oficina.nome.toUpperCase()}*\n`;
+      textMsg += `*${orcamento.oficina.especialidade.toUpperCase()}*\n`;
+      textMsg += `${orcamento.oficina.endereco}\n`;
+      textMsg += `TEL: ${orcamento.oficina.telefone}\n\n`;
+      textMsg += `*ORÇAMENTO DE SERVIÇOS #${orcamento.id}*\n\n`;
+      textMsg += `*CLIENTE:* ${orcamento.clienteNome.toUpperCase()}\n`;
+      if (orcamento.clienteFone) {
+        textMsg += `*FONE:* ${orcamento.clienteFone}\n`;
+      }
+      textMsg += `*DATA:* ${formatDateToBR(orcamento.dataEmissao)}\n`;
+      textMsg += `*VENDEDOR:* ${(orcamento.vendedor || 'OFICINA').toUpperCase()}\n\n`;
+      textMsg += `*DESCRIÇÃO / QTD / TOTAL*\n\n`;
+      
+      orcamento.itens.forEach((item) => {
+        const itemTotal = item.qtd * item.precoUnitario;
+        textMsg += `• *${item.descricao.toUpperCase()}*\n`;
+        textMsg += `  ${item.qtd} x ${formatCurrency(item.precoUnitario)} | *Total: ${formatCurrency(itemTotal)}*\n`;
+      });
+      
+      textMsg += `\n*TOTAL ITENS:* ${totalQtdFormatada}\n`;
+      textMsg += `*TOTAL GERAL:* *${formatCurrency(totalGeral)}*\n\n`;
+      textMsg += `*VALIDADE DO ORÇAMENTO:* ${orcamento.validadeDias} DIAS\n`;
+      if (orcamento.observacoes) {
+        textMsg += `*OBSERVAÇÃO:* ${orcamento.observacoes.toUpperCase()}\n`;
+      }
+      textMsg += `\n*Visualizar Cupom Online:*\n${getShareableUrl()}`;
+    } else {
+      textMsg = `*${orcamento.oficina.nome.toUpperCase()}*\n`;
+      textMsg += `*${orcamento.oficina.especialidade.toUpperCase()}*\n\n`;
+      textMsg += `Endereço: ${orcamento.oficina.endereco}\n`;
+      textMsg += `Telefone: ${orcamento.oficina.telefone} | Site: ${orcamento.oficina.website}\n\n`;
+      textMsg += `*ORÇAMENTO DE SERVIÇOS #${orcamento.id}*\n`;
+      textMsg += `Emissão: ${formatDateToBR(orcamento.dataEmissao)} | Validade: ${orcamento.validadeDias} dias\n\n`;
+      textMsg += `*DADOS DE IDENTIFICAÇÃO*\n`;
+      textMsg += `Cliente: ${orcamento.clienteNome.toUpperCase()}\n`;
+      if (orcamento.clienteFone) {
+        textMsg += `Contato: ${orcamento.clienteFone}\n`;
+      }
+      textMsg += `Emissor: ${(orcamento.vendedor || 'OFICINA').toUpperCase()}\n`;
+      textMsg += `Status: AGUARDANDO APROVAÇÃO\n\n`;
+      textMsg += `*DESCRIÇÃO DE PEÇAS & SERVIÇOS*\n\n`;
+      
+      orcamento.itens.forEach((item, idx) => {
+        const itemTotal = item.qtd * item.precoUnitario;
+        const indexStr = (idx + 1).toString().padStart(2, '0');
+        textMsg += `${indexStr}. *${item.descricao.toUpperCase()}*\n`;
+        textMsg += `    Qtd: ${item.qtd} | Unit: ${formatCurrency(item.precoUnitario)} | *Total: ${formatCurrency(itemTotal)}*\n`;
+      });
+      
+      textMsg += `\n*RESUMO E TOTAIS*\n`;
+      textMsg += `Quantidade de Itens: ${totalQtdFormatada}\n`;
+      textMsg += `Subtotal: ${formatCurrency(totalGeral)}\n`;
+      textMsg += `*TOTAL GERAL: ${formatCurrency(totalGeral)}*\n\n`;
+      textMsg += `*OBSERVAÇÕES E TERMOS*\n`;
+      textMsg += `• Orçamento prévio sujeito a alterações caso constatadas novas necessidades durante a execução.\n`;
+      textMsg += `• Validade dos preços propostos: ${orcamento.validadeDias} dias.\n`;
+      if (orcamento.observacoes) {
+        textMsg += `*NOTA:* ${orcamento.observacoes.toUpperCase()}\n`;
+      }
+      textMsg += `\nAssinatura do Cliente (Autorização)\n`;
+      textMsg += `Responsável pela Oficina\n\n`;
+      textMsg += `*Acesse a via digital oficial:*\n${getShareableUrl()}`;
+    }
+
     // Limpa caracteres não numéricos para o telefone, mantendo somente números
     const cleanPhone = orcamento.clienteFone.replace(/\D/g, '');
     const prefix = cleanPhone.startsWith('55') ? '' : '55';
@@ -306,6 +437,7 @@ export default function ReceiptView({ orcamento, onClose, standalone = false }: 
           /* FOLHA A4 FORMAL (PADRÃO WINDOWS) */
           <div
             id="a4-document-element"
+            ref={a4Ref}
             className="print-a4 w-full max-w-4xl lg:w-[210mm] lg:min-h-[297mm] bg-white border border-slate-200/80 rounded-xl p-6 sm:p-10 lg:p-12 shadow-md select-text font-sans text-slate-800 flex flex-col justify-between animate-fade-in"
           >
             <div>
@@ -491,7 +623,7 @@ export default function ReceiptView({ orcamento, onClose, standalone = false }: 
           {isGeneratingPDF && (
             <div id="pdf-status" className="animate-pulse bg-blue-900 text-white text-xs px-4 py-2 rounded-lg shadow-md flex items-center gap-2">
               <FileText className="w-3.5 h-3.5" />
-              <span>Processando e abrindo assistente de PDF...</span>
+              <span>Gerando e baixando arquivo PDF...</span>
             </div>
           )}
 
